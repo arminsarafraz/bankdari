@@ -1,0 +1,641 @@
+import hashlib
+import time
+import json
+from dataclasses import dataclass
+from datetime import datetime
+from typing import List, Dict, Optional
+
+import pandas as pd
+import warnings
+warnings.filterwarnings("ignore")
+
+try:
+    from IPython.display import display, HTML
+    IN_NOTEBOOK = True
+except Exception:
+    IN_NOTEBOOK = False
+
+try:
+    import plotly.express as px
+    import plotly.graph_objects as go
+    PLOTLY_OK = True
+except Exception:
+    PLOTLY_OK = False
+
+
+class Block:
+    def __init__(self, index: int, timestamp: float, data: Dict, previous_hash: str, nonce: int = 0):
+        self.index = index
+        self.timestamp = timestamp
+        self.data = data
+        self.previous_hash = previous_hash
+        self.nonce = nonce
+        self.hash = self.calculate_hash()
+        self.mining_time = 0.0
+
+    def calculate_hash(self) -> str:
+        data_str = json.dumps(self.data, ensure_ascii=False, sort_keys=True)
+        block_string = f"{self.index}|{self.timestamp}|{data_str}|{self.previous_hash}|{self.nonce}"
+        return hashlib.sha256(block_string.encode("utf-8")).hexdigest()
+
+    def mine_block(self, difficulty: int):
+        start_time = time.time()
+        target = "0" * difficulty
+        while self.hash[:difficulty] != target:
+            self.nonce += 1
+            self.hash = self.calculate_hash()
+        self.mining_time = time.time() - start_time
+
+    def to_dict(self) -> Dict:
+        return {
+            "index": self.index,
+            "timestamp": datetime.fromtimestamp(self.timestamp).strftime("%Y-%m-%d %H:%M:%S"),
+            "data": self.data,
+            "previous_hash": self.previous_hash[:16] + "...",
+            "hash": self.hash[:16] + "...",
+            "nonce": self.nonce,
+            "mining_time": f"{self.mining_time:.4f}s",
+            "block_size": len(json.dumps(self.data, ensure_ascii=False))
+        }
+
+
+class Blockchain:
+    def __init__(self, difficulty: int = 3):
+        self.chain: List[Block] = []
+        self.difficulty = difficulty
+        self.total_mining_time = 0.0
+        self.transaction_count = 0
+        self.create_genesis_block()
+
+    def create_genesis_block(self):
+        genesis_data = {
+            "type": "genesis",
+            "message": "Genesis Block Created",
+            "creator": "Decentralized Lending Platform",
+            "difficulty": self.difficulty,
+            "created_at": datetime.now().isoformat()
+        }
+        genesis_block = Block(0, time.time(), genesis_data, "0" * 64)
+        genesis_block.mine_block(self.difficulty)
+        self.total_mining_time += genesis_block.mining_time
+        self.chain.append(genesis_block)
+        self.transaction_count += 1
+
+    def get_latest_block(self) -> Block:
+        return self.chain[-1]
+
+    def add_block(self, data: Dict) -> Block:
+        prev = self.get_latest_block()
+        new_block = Block(len(self.chain), time.time(), data, prev.hash)
+        new_block.mine_block(self.difficulty)
+        self.total_mining_time += new_block.mining_time
+        self.chain.append(new_block)
+        self.transaction_count += 1
+        return new_block
+
+    def is_chain_valid(self) -> bool:
+        for i in range(1, len(self.chain)):
+            cur = self.chain[i]
+            prev = self.chain[i - 1]
+            if cur.hash != cur.calculate_hash():
+                return False
+            if cur.previous_hash != prev.hash:
+                return False
+            if cur.hash[:self.difficulty] != "0" * self.difficulty:
+                return False
+        return True
+
+    def get_blockchain_stats(self) -> Dict:
+        mining_times = [b.mining_time for b in self.chain]
+        sizes = [len(json.dumps(b.data, ensure_ascii=False)) for b in self.chain]
+        return {
+            "total_blocks": len(self.chain),
+            "total_transactions": self.transaction_count,
+            "difficulty": self.difficulty,
+            "total_mining_time": self.total_mining_time,
+            "avg_mining_time": (sum(mining_times) / len(mining_times)) if mining_times else 0.0,
+            "avg_block_size": (sum(sizes) / len(sizes)) if sizes else 0.0,
+            "chain_height": len(self.chain) - 1,
+            "is_valid": self.is_chain_valid(),
+            "hash_rate_estimate": (len(self.chain) / self.total_mining_time) if self.total_mining_time > 0 else 0.0
+        }
+
+    def visualize_chain(self):
+        if not IN_NOTEBOOK:
+            return
+
+        html = """
+        <style>
+          .bc{font-family:Inter,system-ui; border-radius:16px; padding:16px; margin:10px 0;
+              background:linear-gradient(135deg,#1e3a8a,#3b82f6); color:#ffffff;
+              border:1px solid rgba(255,255,255,.08);}
+          .title{font-weight:900; font-size:20px; margin:0 0 10px 0; color:#ffffff;}
+          .blk{background:rgba(255,255,255,.08); border:1px solid rgba(255,255,255,.12);
+               border-radius:14px; padding:12px; margin:10px 0; color:#ffffff;}
+          .row{display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;}
+          .pill{background:rgba(255,255,255,.15); color:#ffffff; border:1px solid rgba(255,255,255,.25);
+                padding:4px 10px; border-radius:999px; font-size:12px; font-weight:800;}
+          .grid{display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:10px; margin-top:10px;}
+          .card{background:rgba(255,255,255,.06); border:1px solid rgba(255,255,255,.10);
+                border-radius:12px; padding:10px; color:#ffffff;}
+          .k{font-size:11px; letter-spacing:.08em; text-transform:uppercase; color:#dbeafe;}
+          .v{font-size:13px; word-break:break-all; margin-top:4px; color:#ffffff;}
+          .conn{text-align:center; opacity:.75; margin:6px 0; color:#ffffff;}
+        </style>
+        <div class="bc">
+          <div class="title">⛓️ Blockchain Ledger</div>
+        """
+
+        for i, b in enumerate(self.chain):
+            d = b.to_dict()
+            btype = str(b.data.get("type", "block")).upper()
+            html += f"""
+            <div class="blk">
+              <div class="row">
+                <div style="font-weight:900; color:#ffffff;">Block #{b.index}</div>
+                <span class="pill">{btype}</span>
+              </div>
+              <div class="grid">
+                <div class="card"><div class="k">Timestamp</div><div class="v">{d['timestamp']}</div></div>
+                <div class="card"><div class="k">Nonce</div><div class="v">{b.nonce}</div></div>
+                <div class="card"><div class="k">Prev Hash</div><div class="v">{d['previous_hash']}</div></div>
+                <div class="card"><div class="k">Hash</div><div class="v">{d['hash']}</div></div>
+                <div class="card"><div class="k">Mining Time</div><div class="v">{d['mining_time']}</div></div>
+                <div class="card"><div class="k">Payload</div><div class="v">{d['block_size']} bytes</div></div>
+              </div>
+              <div class="card" style="margin-top:10px;">
+                <div class="k">Data</div>
+                <div class="v">{json.dumps(b.data, ensure_ascii=False)[:260]}...</div>
+              </div>
+            </div>
+            """
+            if i < len(self.chain) - 1:
+                html += '<div class="conn">⬇️</div>'
+
+        html += "</div>"
+        display(HTML(html))
+
+
+class AILoanEvaluator:
+    def __init__(self):
+        self.weights = {
+            "credit_score": 0.35,
+            "income": 0.25,
+            "employment": 0.15,
+            "debt_to_income": 0.15,
+            "collateral": 0.10
+        }
+
+    def evaluate_loan(self, applicant: Dict) -> Dict:
+        scores: Dict[str, float] = {}
+
+        credit_score = float(applicant.get("credit_score", 0))
+        if credit_score >= 750:
+            scores["credit_score"] = 100
+        elif credit_score >= 650:
+            scores["credit_score"] = 70
+        else:
+            scores["credit_score"] = 30
+
+        monthly_income = float(applicant.get("monthly_income", 0))
+        loan_amount = float(applicant.get("loan_amount", 0))
+        if monthly_income >= loan_amount * 0.15:
+            scores["income"] = 100
+        elif monthly_income >= loan_amount * 0.10:
+            scores["income"] = 60
+        else:
+            scores["income"] = 20
+
+        employment_years = float(applicant.get("employment_years", 0))
+        if employment_years >= 3:
+            scores["employment"] = 100
+        elif employment_years >= 1:
+            scores["employment"] = 60
+        else:
+            scores["employment"] = 30
+
+        monthly_debt = float(applicant.get("monthly_debt", 0))
+        dti = (monthly_debt / monthly_income * 100) if monthly_income > 0 else 100.0
+        if dti <= 30:
+            scores["debt_to_income"] = 100
+        elif dti <= 50:
+            scores["debt_to_income"] = 60
+        else:
+            scores["debt_to_income"] = 20
+
+        collateral_value = float(applicant.get("collateral_value", 0))
+        if collateral_value >= loan_amount * 1.5:
+            scores["collateral"] = 100
+        elif collateral_value >= loan_amount:
+            scores["collateral"] = 70
+        else:
+            scores["collateral"] = 30
+
+        final_score = sum(scores[k] * self.weights[k] for k in scores)
+
+        if final_score >= 80:
+            decision = "Approved"
+            interest_rate = 12.0
+            risk_level = "Low"
+        elif final_score >= 60:
+            decision = "Conditional"
+            interest_rate = 18.0
+            risk_level = "Medium"
+        else:
+            decision = "Rejected"
+            interest_rate = 25.0
+            risk_level = "High"
+
+        return {
+            "decision": decision,
+            "score": round(final_score, 2),
+            "interest_rate": float(interest_rate),
+            "risk_level": risk_level,
+            "dti_ratio": round(float(dti), 2),
+        }
+
+
+@dataclass
+class LoanApplication:
+    loan_id: str
+    applicant: Dict
+    status: str = "Pending"
+    evaluation: Optional[Dict] = None
+    created_at: datetime = datetime.now()
+    approved_at: Optional[datetime] = None
+    block_hash: Optional[str] = None
+    block_index: Optional[int] = None
+
+
+class DecentralizedLendingPlatform:
+    def __init__(self):
+        self.blockchain = Blockchain(difficulty=3)
+        self.ai_evaluator = AILoanEvaluator()
+        self.loans: Dict[str, LoanApplication] = {}
+        self.next_loan_id = 1
+
+    def submit_loan_application(self, applicant: Dict) -> LoanApplication:
+        loan_id = f"LOAN-{self.next_loan_id:04d}"
+        self.next_loan_id += 1
+
+        loan = LoanApplication(loan_id=loan_id, applicant=applicant, status="Pending")
+        loan.evaluation = self.ai_evaluator.evaluate_loan(applicant)
+
+        block_data = {
+            "type": "loan_application",
+            "loan_id": loan_id,
+            "applicant_name": applicant.get("name"),
+            "amount": float(applicant.get("loan_amount", 0)),
+            "credit_score": int(applicant.get("credit_score", 0)),
+            "ai_score": float(loan.evaluation["score"]),
+            "risk_level": loan.evaluation["risk_level"],
+            "decision": loan.evaluation["decision"],
+            "timestamp": datetime.now().isoformat()
+        }
+        block = self.blockchain.add_block(block_data)
+        loan.block_hash = block.hash
+        loan.block_index = block.index
+
+        self.loans[loan_id] = loan
+        return loan
+
+    def set_loan_status(self, loan_id: str, status: str, reason: Optional[str] = None):
+        if loan_id not in self.loans:
+            return
+        loan = self.loans[loan_id]
+        loan.status = status
+        if status in ("Approved", "Conditional"):
+            loan.approved_at = datetime.now()
+
+        block_data = {
+            "type": f"loan_{status.lower()}",
+            "loan_id": loan_id,
+            "status": status,
+            "amount": float(loan.applicant.get("loan_amount", 0)),
+            "interest_rate": float(loan.evaluation.get("interest_rate", 0)) if loan.evaluation else None,
+            "risk_level": loan.evaluation.get("risk_level") if loan.evaluation else None,
+            "reason": reason,
+            "timestamp": datetime.now().isoformat()
+        }
+        self.blockchain.add_block(block_data)
+
+    def get_platform_stats(self) -> Dict:
+        total = len(self.loans)
+        approved = sum(1 for l in self.loans.values() if l.status == "Approved")
+        conditional = sum(1 for l in self.loans.values() if l.status == "Conditional")
+        rejected = sum(1 for l in self.loans.values() if l.status == "Rejected")
+        pending = sum(1 for l in self.loans.values() if l.status == "Pending")
+
+        funded_amount = sum(
+            float(l.applicant["loan_amount"])
+            for l in self.loans.values()
+            if l.status in ("Approved", "Conditional")
+        )
+
+        return {
+            "total_loans": total,
+            "approved": approved,
+            "conditional": conditional,
+            "rejected": rejected,
+            "pending": pending,
+            "funded_amount": funded_amount,
+            "blockchain_blocks": len(self.blockchain.chain),
+            "blockchain_valid": self.blockchain.is_chain_valid()
+        }
+
+
+class ProfessionalDashboard:
+    def __init__(self, platform: DecentralizedLendingPlatform):
+        self.platform = platform
+
+    def _loans_df(self) -> pd.DataFrame:
+        rows = []
+        for loan in self.platform.loans.values():
+            ev = loan.evaluation or {}
+            rows.append({
+                "Loan ID": loan.loan_id,
+                "Applicant": loan.applicant.get("name", "-"),
+                "Amount": float(loan.applicant.get("loan_amount", 0)),
+                "AI Score": float(ev.get("score", 0)),
+                "Decision": str(ev.get("decision", "-")),
+                "Interest": float(ev.get("interest_rate", 0)),
+                "Risk": str(ev.get("risk_level", "-")),
+                "DTI": float(ev.get("dti_ratio", 0)),
+                "Credit Score": int(loan.applicant.get("credit_score", 0)),
+                "Block #": loan.block_index if loan.block_index is not None else pd.NA,
+                "Status": loan.status,
+            })
+        return pd.DataFrame(rows)
+
+    def render_html_dashboard(self):
+        if not IN_NOTEBOOK:
+            return
+
+        stats = self.platform.get_platform_stats()
+        bc = self.platform.blockchain.get_blockchain_stats()
+        total = stats["total_loans"]
+        approval_rate = ((stats["approved"] + stats["conditional"]) / total * 100) if total else 0.0
+
+        html = f"""
+        <style>
+          .wrap{{font-family:Inter,system-ui; padding:18px; border-radius:16px;
+                background:linear-gradient(135deg,#1e3a8a,#3b82f6); color:#ffffff;
+                border:1px solid rgba(255,255,255,.12);}}
+          .h1{{font-size:26px; font-weight:900; margin:0 0 8px 0; color:#ffffff; text-shadow:0 2px 4px rgba(0,0,0,.2);}}
+          .sub{{opacity:.95; margin:0 0 14px 0; color:#ffffff; font-size:14px;}}
+          .grid{{display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:12px;}}
+          .card{{background:rgba(255,255,255,.08); border:1px solid rgba(255,255,255,.12);
+                border-radius:14px; padding:14px; color:#ffffff; backdrop-filter:blur(10px);}}
+          .k{{font-size:11px; letter-spacing:.10em; text-transform:uppercase; color:#dbeafe; font-weight:600;}}
+          .v{{font-size:24px; font-weight:900; margin-top:6px; color:#ffffff; text-shadow:0 2px 4px rgba(0,0,0,.2);}}
+          .pill{{display:inline-block; padding:4px 10px; border-radius:999px; font-weight:900; font-size:12px; color:#ffffff; margin-top:8px;}}
+          .ok{{background:rgba(16,185,129,.25); border:1px solid rgba(16,185,129,.35);}}
+          .mid{{background:rgba(245,158,11,.25); border:1px solid rgba(245,158,11,.35);}}
+          .bad{{background:rgba(239,68,68,.25); border:1px solid rgba(239,68,68,.35);}}
+          .info{{margin-top:14px; opacity:.95; font-size:13px; color:#ffffff; padding:10px; background:rgba(255,255,255,.08); border-radius:10px;}}
+        </style>
+
+        <div class="wrap">
+          <div class="h1">🚀 Decentralized Lending Platform</div>
+          <div class="sub">AI Decisioning • Portfolio Monitoring • On-chain Audit Trail</div>
+
+          <div class="grid">
+            <div class="card"><div class="k">Total Applications</div><div class="v">{stats['total_loans']}</div></div>
+            <div class="card"><div class="k">Approved</div><div class="v">{stats['approved']}</div><span class="pill ok">✓ Approved</span></div>
+            <div class="card"><div class="k">Conditional</div><div class="v">{stats['conditional']}</div><span class="pill mid">⚠ Conditional</span></div>
+            <div class="card"><div class="k">Rejected</div><div class="v">{stats['rejected']}</div><span class="pill bad">✗ Rejected</span></div>
+            <div class="card"><div class="k">Pending</div><div class="v">{stats['pending']}</div></div>
+            <div class="card"><div class="k">Funded Amount</div><div class="v">${stats['funded_amount']:,.0f}</div></div>
+            <div class="card"><div class="k">Approval Rate</div><div class="v">{approval_rate:.1f}%</div></div>
+            <div class="card">
+              <div class="k">Blockchain Blocks</div>
+              <div class="v">{stats['blockchain_blocks']}</div>
+              <span class="pill {'ok' if stats['blockchain_valid'] else 'bad'}">
+                {'✓ VALID' if stats['blockchain_valid'] else '✗ INVALID'}
+              </span>
+            </div>
+          </div>
+
+          <div class="info">
+            ⚙️ <b>Blockchain Metrics:</b> Difficulty: <b>{bc['difficulty']}</b> • Avg Mining: <b>{bc['avg_mining_time']:.4f}s</b> • Hash Rate: <b>{bc['hash_rate_estimate']:.2f} blocks/s</b>
+          </div>
+        </div>
+        """
+        display(HTML(html))
+
+    def show_charts(self):
+        if not (IN_NOTEBOOK and PLOTLY_OK):
+            return
+
+        df = self._loans_df()
+        if df.empty:
+            return
+
+        # Custom dark theme with navy blue
+        custom_template = go.layout.Template()
+        custom_template.layout = go.Layout(
+            paper_bgcolor='#1e3a8a',
+            plot_bgcolor='#111b2f',
+            font=dict(color='#ffffff', family="Inter, system-ui"),
+            title=dict(font=dict(size=20, color='#ffffff')),
+            xaxis=dict(gridcolor='rgba(255,255,255,0.1)', linecolor='rgba(255,255,255,0.2)'),
+            yaxis=dict(gridcolor='rgba(255,255,255,0.1)', linecolor='rgba(255,255,255,0.2)'),
+            colorway=px.colors.qualitative.Set3
+        )
+
+        # Chart 1: Pie Chart
+        status_counts = df["Status"].value_counts()
+        colors_pie = ['#16a34a', '#f59e0b', '#dc2626', '#6b7280']
+        fig1 = px.pie(
+            values=status_counts.values, 
+            names=status_counts.index, 
+            title="📊 Loan Status Distribution",
+            hole=0.45,
+            color_discrete_sequence=colors_pie
+        )
+        fig1.update_layout(template=custom_template)
+        fig1.show()
+
+        # Chart 2: Bar Chart
+        fig2 = px.bar(
+            df.sort_values("Amount", ascending=False), 
+            x="Applicant", 
+            y="Amount", 
+            title="💰 Loan Amount by Applicant",
+            text_auto=".2s",
+            color="Amount",
+            color_continuous_scale=px.colors.sequential.Blues
+        )
+        fig2.update_layout(template=custom_template)
+        fig2.update_traces(textfont_color='#ffffff')
+        fig2.show()
+
+        # Chart 3: Scatter Plot
+        fig3 = px.scatter(
+            df, 
+            x="Credit Score", 
+            y="AI Score", 
+            color="Status",
+            size="Amount",
+            hover_data=["Applicant", "Loan ID", "Amount", "DTI", "Interest"],
+            title="🎯 Credit Score vs AI Score",
+            color_discrete_map={
+                "Approved": "#16a34a",
+                "Conditional": "#f59e0b", 
+                "Rejected": "#dc2626",
+                "Pending": "#6b7280"
+            }
+        )
+        fig3.update_layout(template=custom_template)
+        fig3.show()
+
+        # Chart 4: Histogram
+        fig4 = px.histogram(
+            df, 
+            x="AI Score", 
+            nbins=10, 
+            title="📈 AI Score Distribution",
+            color_discrete_sequence=['#3b82f6']
+        )
+        fig4.update_layout(template=custom_template, bargap=0.1)
+        fig4.show()
+
+    def display_loan_table_blue(self):
+        if not IN_NOTEBOOK:
+            return
+
+        df = self._loans_df()
+        if df.empty:
+            return
+
+        display_df = df.copy()
+        display_df.insert(0, "", range(len(display_df)))
+
+        def status_style(val: str) -> str:
+            if val == "Approved":
+                return "background-color:#16a34a; color:white !important; font-weight:900; border-radius:4px;"
+            if val == "Conditional":
+                return "background-color:#f59e0b; color:white !important; font-weight:900; border-radius:4px;"
+            if val == "Rejected":
+                return "background-color:#dc2626; color:white !important; font-weight:900; border-radius:4px;"
+            return "background-color:#6b7280; color:white !important; font-weight:900; border-radius:4px;"
+
+        def decision_style(val: str) -> str:
+            return "color:white !important; font-weight:700;"
+
+        def index_style(val) -> str:
+            return "background:linear-gradient(90deg,#1e3a8a,#3b82f6); color:white !important; font-weight:900; text-align:center;"
+
+        def row_style(row):
+            styles = [''] * len(row)
+            if row.name % 2 == 0:
+                styles = ['background-color: rgba(59, 130, 246, 0.05);'] * len(row)
+            return styles
+
+        styled = (
+            display_df.style
+            .set_table_styles([
+                {"selector": "th", "props": [
+                    ("background", "linear-gradient(90deg,#1e3a8a,#3b82f6)"),
+                    ("color", "white"),
+                    ("font-weight", "900"),
+                    ("padding", "12px"),
+                    ("border", "1px solid #1e3a8a"),
+                    ("text-align", "center"),
+                    ("font-family", "Inter, system-ui"),
+                    ("font-size", "14px"),
+                    ("position", "sticky"),
+                    ("top", "0"),
+                    ("z-index", "2"),
+                    ("text-transform", "uppercase"),
+                    ("letter-spacing", "0.05em")
+                ]},
+                {"selector": "td", "props": [
+                    ("border", "1px solid rgba(255,255,255,0.1)"),
+                    ("padding", "10px"),
+                    ("text-align", "center"),
+                    ("font-family", "Inter, system-ui"),
+                    ("font-size", "13px"),
+                    ("color", "white !important"),
+                    ("text-shadow", "0 1px 1px rgba(0,0,0,.3)"),
+                    ("font-weight", "500")
+                ]},
+                {"selector": "table", "props": [
+                    ("border-collapse", "collapse"),
+                    ("border-radius", "12px"),
+                    ("overflow", "hidden"),
+                    ("width", "100%"),
+                    ("box-shadow", "0 4px 20px rgba(0,0,0,0.2)"),
+                    ("background", "linear-gradient(135deg, rgba(30,58,138,0.1), rgba(59,130,246,0.05))")
+                ]}
+            ])
+            .set_properties(**{"color": "white !important"})
+            .applymap(index_style, subset=[""])
+            .applymap(status_style, subset=["Status"])
+            .applymap(decision_style, subset=["Decision", "Risk"])
+            .apply(row_style, axis=1)
+            .background_gradient(subset=["AI Score", "Credit Score"], cmap="Blues", vmin=0, vmax=100)
+            .background_gradient(subset=["Amount"], cmap="Blues")
+            .bar(subset=["DTI"], color="#93c5fd", vmin=0, vmax=80)
+            .format({
+                "Amount": "${:,.0f}",
+                "AI Score": "{:.1f}",
+                "Interest": "{:.1f}%",
+                "DTI": "{:.1f}%",
+                "Credit Score": "{:d}",
+                "Block #": "{:.0f}",
+            }, na_rep="-")
+        )
+
+        display(HTML("""
+        <div style='
+            font-family: Inter, system-ui;
+            font-weight: 900;
+            font-size: 20px;
+            margin: 20px 0 15px 0;
+            color: #1e3a8a;
+            padding: 12px;
+            background: linear-gradient(90deg, rgba(30,58,138,0.1), rgba(59,130,246,0.1));
+            border-radius: 10px;
+            border-left: 4px solid #1e3a8a;
+        '>
+        📋 Loan Applications — AI Decisioning & On-chain Audit Trail
+        </div>
+        """))
+        display(styled)
+
+
+def main():
+    platform = DecentralizedLendingPlatform()
+
+    applicants = [
+        {"name": "علی رضایی",  "loan_amount": 500000, "monthly_income": 80000, "credit_score": 780, "employment_years": 5, "monthly_debt": 15000, "collateral_value": 800000},
+        {"name": "سارا احمدی", "loan_amount": 300000, "monthly_income": 35000, "credit_score": 680, "employment_years": 2, "monthly_debt": 12000, "collateral_value": 400000},
+        {"name": "محمد کریمی", "loan_amount": 200000, "monthly_income": 25000, "credit_score": 590, "employment_years": 1, "monthly_debt": 18000, "collateral_value": 150000},
+        {"name": "نگار موسوی", "loan_amount": 400000, "monthly_income": 70000, "credit_score": 820, "employment_years": 7, "monthly_debt": 10000, "collateral_value": 700000},
+        {"name": "رضا محمدی",  "loan_amount": 350000, "monthly_income": 55000, "credit_score": 720, "employment_years": 4, "monthly_debt": 20000, "collateral_value": 500000},
+        {"name": "مریم حسینی", "loan_amount": 450000, "monthly_income": 65000, "credit_score": 750, "employment_years": 6, "monthly_debt": 16000, "collateral_value": 650000},
+        {"name": "حسین جعفری", "loan_amount": 250000, "monthly_income": 40000, "credit_score": 640, "employment_years": 3, "monthly_debt": 14000, "collateral_value": 350000},
+        {"name": "زهرا رحیمی", "loan_amount": 550000, "monthly_income": 90000, "credit_score": 800, "employment_years": 8, "monthly_debt": 12000, "collateral_value": 900000},
+    ]
+
+    for app in applicants:
+        loan = platform.submit_loan_application(app)
+        dec = loan.evaluation["decision"]
+        if dec == "Approved":
+            platform.set_loan_status(loan.loan_id, "Approved")
+        elif dec == "Conditional":
+            platform.set_loan_status(loan.loan_id, "Conditional", reason="Medium risk: conditional approval")
+        else:
+            platform.set_loan_status(loan.loan_id, "Rejected", reason="High risk")
+
+    dashboard = ProfessionalDashboard(platform)
+    dashboard.render_html_dashboard()
+    dashboard.show_charts()
+    dashboard.display_loan_table_blue()
+    platform.blockchain.visualize_chain()
+    return platform, dashboard
+
+
+if __name__ == "__main__":
+    platform, dashboard = main()
